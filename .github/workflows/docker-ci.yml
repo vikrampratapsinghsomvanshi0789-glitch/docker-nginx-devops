@@ -1,4 +1,4 @@
-name: Docker CI
+name: Docker CI/CD
 
 on:
   push:
@@ -13,7 +13,14 @@ jobs:
   docker-build:
     runs-on: ubuntu-latest
 
+    env:
+      AWS_REGION: eu-north-1
+      ECR_REGISTRY: 694580673376.dkr.ecr.eu-north-1.amazonaws.com
+      ECR_REPOSITORY: vikram-nginx
+      EC2_INSTANCE_ID: i-04808b9e17fbf6c2f
+
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -28,14 +35,53 @@ jobs:
 
       - name: Build Docker image
         run: |
-          docker build -t vikram-nginx:${{ github.sha }} .
+          docker build \
+            -t $ECR_REPOSITORY:${{ github.sha }} .
 
       - name: Tag Docker image
         run: |
-          docker tag vikram-nginx:${{ github.sha }} \
-          694580673376.dkr.ecr.eu-north-1.amazonaws.com/vikram-nginx:${{ github.sha }}
+          docker tag \
+            $ECR_REPOSITORY:${{ github.sha }} \
+            $ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
 
       - name: Push Docker image to ECR
         run: |
           docker push \
-          694580673376.dkr.ecr.eu-north-1.amazonaws.com/vikram-nginx:${{ github.sha }}
+            $ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
+
+      - name: Deploy to EC2 via SSM
+        id: deploy
+        run: |
+          ECR_IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}"
+
+          COMMAND_ID=$(aws ssm send-command \
+            --region "$AWS_REGION" \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --parameters "commands=[
+              \"cd /home/ubuntu/DevOps-Lab\",
+              \"aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY\",
+              \"export ECR_IMAGE='$ECR_IMAGE'\",
+              \"docker pull \\\"\\$ECR_IMAGE\\\"\",
+              \"docker compose up -d --pull never\"
+            ]" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "SSM Command ID: $COMMAND_ID"
+          echo "COMMAND_ID=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for EC2 deployment
+        run: |
+          aws ssm wait command-executed \
+            --region "$AWS_REGION" \
+            --command-id "${{ steps.deploy.outputs.COMMAND_ID }}" \
+            --instance-id "$EC2_INSTANCE_ID"
+
+      - name: Deployment successful
+        run: |
+          echo "======================================"
+          echo "CI/CD deployment successful!"
+          echo "Image:"
+          echo "$ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}"
+          echo "======================================"
