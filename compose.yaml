@@ -1,6 +1,7 @@
 services:
   web:
-    build: .
+    image: ${ECR_IMAGE}
     container_name: vikram-nginx-compose
     ports:
       - "8080:80"
+

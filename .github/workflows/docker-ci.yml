@@ -9,46 +9,52 @@ permissions:
   id-token: write
   contents: read
 
+env:
+  AWS_REGION: eu-north-1
+  ECR_REGISTRY: 694580673376.dkr.ecr.eu-north-1.amazonaws.com
+  ECR_REPOSITORY: vikram-nginx
+  EC2_INSTANCE_ID: i-04808b9e17fbf6c2f
+
 jobs:
   docker-build:
     runs-on: ubuntu-latest
 
-    env:
-      AWS_REGION: eu-north-1
-      ECR_REGISTRY: 694580673376.dkr.ecr.eu-north-1.amazonaws.com
-      ECR_REPOSITORY: vikram-nginx
-      EC2_INSTANCE_ID: i-04808b9e17fbf6c2f
-
     steps:
 
+      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Configure AWS credentials using GitHub OIDC
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::694580673376:role/GitHubActions-ECR-Role
-          aws-region: eu-north-1
+          aws-region: ${{ env.AWS_REGION }}
 
+      # 3. Login to Amazon ECR
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
+      # 4. Build Docker image
       - name: Build Docker image
         run: |
-          docker build \
-            -t $ECR_REPOSITORY:${{ github.sha }} .
+          docker build -t vikram-nginx:${{ github.sha }} .
 
+      # 5. Tag Docker image
       - name: Tag Docker image
         run: |
           docker tag \
-            $ECR_REPOSITORY:${{ github.sha }} \
+            vikram-nginx:${{ github.sha }} \
             $ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
 
+      # 6. Push Docker image to ECR
       - name: Push Docker image to ECR
         run: |
           docker push \
             $ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
 
+      # 7. Deploy to EC2 using AWS Systems Manager
       - name: Deploy to EC2 via SSM
         id: deploy
         run: |
@@ -59,11 +65,10 @@ jobs:
             --instance-ids "$EC2_INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
             --parameters "commands=[
-              \"cd /home/ubuntu/DevOps-Lab\",
+              \"export ECR_IMAGE=$ECR_IMAGE\",
               \"aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY\",
-              \"export ECR_IMAGE='$ECR_IMAGE'\",
-              \"docker pull \\\"\\$ECR_IMAGE\\\"\",
-              \"docker compose up -d --pull never\"
+              \"docker pull \$ECR_IMAGE\",
+              \"docker compose -f /home/ubuntu/DevOps-Lab/compose.yaml up -d --pull never\"
             ]" \
             --query "Command.CommandId" \
             --output text)
@@ -71,6 +76,7 @@ jobs:
           echo "SSM Command ID: $COMMAND_ID"
           echo "COMMAND_ID=$COMMAND_ID" >> "$GITHUB_OUTPUT"
 
+      # 8. Wait for SSM deployment
       - name: Wait for EC2 deployment
         run: |
           aws ssm wait command-executed \
@@ -78,10 +84,12 @@ jobs:
             --command-id "${{ steps.deploy.outputs.COMMAND_ID }}" \
             --instance-id "$EC2_INSTANCE_ID"
 
+      # 9. Deployment successful
       - name: Deployment successful
         run: |
-          echo "======================================"
+          echo "========================================"
           echo "CI/CD deployment successful!"
+          echo "========================================"
           echo "Image:"
           echo "$ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}"
-          echo "======================================"
+          echo "========================================"
